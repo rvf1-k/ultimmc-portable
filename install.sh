@@ -74,8 +74,10 @@ EOF
 install -m 0755 "$SRC/scripts/seed-game-files.py" "$MC_HOME/bin/seed-game-files.py"
 install -m 0755 "$SRC/scripts/seed-assets.py" "$MC_HOME/bin/seed-assets.py"
 install -m 0755 "$SRC/scripts/add-instance.sh" "$MC_HOME/bin/add-instance.sh"
+install -m 0755 "$SRC/scripts/add-modded-instance.sh" "$MC_HOME/bin/add-modded-instance.sh"
 install -m 0755 "$SRC/scripts/install-java.sh" "$MC_HOME/bin/install-java.sh"
 install -m 0755 "$SRC/scripts/limpiar-assets.py" "$MC_HOME/bin/limpiar-assets"
+install -m 0755 "$SRC/scripts/verificar-versiones.sh" "$MC_HOME/bin/verificar-versiones"
 install -m 0644 "$SRC/templates/icon.png" "$MC_HOME/icons/icon.png"
 chmod +x "$MC_HOME/bin/ultimmc" "$MC_HOME/bin/jugar-instancia" \
          "$MC_HOME/bin/jugar-minecraft" "$MC_HOME/bin/ultimmc-debug"

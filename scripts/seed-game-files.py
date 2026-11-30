@@ -39,9 +39,15 @@ def path_for(artifact_meta, name):
     descarga: para el client.jar de launcher.mojang.com la URL termina en
     `v1/objects/<sha1>/client.jar`, pero el launcher espera
     `com/mojang/minecraft/<version>/minecraft-<version>-client.jar`.
+    Los archivos sin extensión .jar (por ejemplo ForgeWrapper-mmc6) se toman
+    directamente de la URL.
     """
     if artifact_meta.get("path"):
         return artifact_meta["path"]
+    url = artifact_meta.get("url", "")
+    url_path = urlparse(url).path.lstrip("/") if url else ""
+    if url_path and not url_path.endswith(".jar"):
+        return url_path
     parts = name.split(":")
     if len(parts) >= 3:
         group, artifact, version = parts[:3]
@@ -49,10 +55,7 @@ def path_for(artifact_meta, name):
         suffix = "-" + classifier if classifier else ""
         return "%s/%s/%s/%s-%s%s.jar" % (
             group.replace(".", "/"), artifact, version, artifact, version, suffix)
-    url = artifact_meta.get("url")
-    if url:
-        return urlparse(url).path.lstrip("/")
-    return None
+    return url_path or None
 
 
 def fetch(url, dest, expected_sha1=None, retries=3):
@@ -122,19 +125,62 @@ def ensure_meta(uid, version):
 
 
 def collect_artifacts(meta):
-    """Devuelve {ruta: artifact_meta} de todas las librerías, con classifiers."""
+    """Devuelve {ruta: artifact_meta} de librerías, classifiers y mavenFiles.
+
+    También acepta el formato antiguo de MultiMC (`name` + `url` de repositorio),
+    usado por Quilt y algunos loaders.
+    """
     artifacts = {}
-    for library in meta.get("libraries", []):
+    entries = list(meta.get("libraries", [])) + list(meta.get("mavenFiles", []))
+    for library in entries:
         downloads = library.get("downloads", {})
         candidates = [(library.get("name", ""), downloads.get("artifact"))]
         for classifier, artifact_meta in downloads.get("classifiers", {}).items():
             candidates.append((library.get("name", "") + ":" + classifier, artifact_meta))
+        if not any(meta for _name, meta in candidates) and library.get("url") and library.get("name"):
+            # formato legacy puro: name + URL base del repositorio
+            path = path_for({}, library["name"])
+            if path:
+                candidates.append((library["name"], {
+                    "url": library["url"].rstrip("/") + "/" + path,
+                }))
         for name, artifact_meta in candidates:
-            if artifact_meta:
-                path = path_for(artifact_meta, name)
+            if not artifact_meta:
+                continue
+            if not artifact_meta.get("url") and library.get("url") and name:
+                # formato legacy: repositorio + coordenada Maven
+                path = path_for({}, name)
                 if path:
-                    artifacts[path] = artifact_meta
+                    artifact_meta = dict(artifact_meta)
+                    artifact_meta["url"] = library["url"].rstrip("/") + "/" + path
+            path = path_for(artifact_meta, name)
+            if path:
+                artifacts[path] = artifact_meta
     return artifacts
+
+
+def resolve_version(uid, req, mc_version):
+    """Resuelve la versión de una dependencia sin versión explícita."""
+    for key in ("equals", "suggests", "atLeast"):
+        if req.get(key):
+            return req[key]
+    index = os.path.join(DATA, "meta", uid, "index.json")
+    if not os.path.exists(index):
+        try:
+            fetch("%s/%s/index.json" % (META_BASE, uid), index)
+        except Exception as exc:
+            print("AVISO: no se pudo resolver %s: %s" % (uid, exc), file=sys.stderr)
+            return None
+    with open(index, encoding="utf-8") as f:
+        versions = json.load(f).get("versions", [])
+    for entry in versions:
+        if any(r.get("uid") == "net.minecraft" and r.get("equals") == mc_version
+               for r in entry.get("requires", [])):
+            return entry["version"]
+    for entry in versions:
+        if entry.get("recommended"):
+            return entry["version"]
+    return None
 
 
 def main():
@@ -149,11 +195,16 @@ def main():
 
     artifacts = collect_artifacts(meta)
     queue = list(meta.get("requires", []))
+    # Componentes extra (loaders): seed-game-files.py <version> uid:version ...
+    for extra in sys.argv[2:]:
+        if ":" in extra:
+            uid, dep_version = extra.split(":", 1)
+            queue.append({"uid": uid, "equals": dep_version})
     seen = set()
     while queue:
         req = queue.pop(0)
         uid = req.get("uid")
-        dep_version = req.get("equals") or req.get("suggests") or req.get("atLeast")
+        dep_version = resolve_version(uid, req, version) if uid else None
         if not uid or not dep_version or (uid, dep_version) in seen:
             continue
         seen.add((uid, dep_version))
