@@ -1,25 +1,27 @@
 #!/usr/bin/env python3
-"""Descarga/verifica el JAR, las librerías y el asset index de Minecraft 1.21.8.
+"""Descarga/verifica el meta, JAR, librerías y asset index de una versión de Minecraft.
 
-Los hosts permitidos en este entorno son piston-meta.mojang.com,
-launcher.mojang.com y libraries.minecraft.net. El meta de MultiMC se toma de
-raw.githubusercontent.com porque meta.multimc.org está bloqueado.
+Uso: seed-game-files.py [VERSION]   (por defecto 1.21.8)
+
+Hosts permitidos en este entorno: raw.githubusercontent.com (meta),
+piston-meta.mojang.com (asset index), launcher.mojang.com (JAR) y
+libraries.minecraft.net. meta.multimc.org está bloqueado.
+
+También siembra los componentes exigidos por el meta (`requires`), por ejemplo
+org.lwjgl3 en Minecraft 1.20.1; sin ellos el launcher intenta consultar
+meta.multimc.org incluso en modo offline.
 """
 import hashlib
 import json
 import os
-import subprocess
 import sys
 import time
 import urllib.request
+from urllib.parse import urlparse
 
 MC_HOME = os.environ.get("MC_HOME", os.path.expanduser("~/minecraft"))
 DATA = os.path.join(MC_HOME, "data")
-META_DIR = os.path.join(DATA, "meta", "net.minecraft")
-META = os.path.join(META_DIR, "1.21.8.json")
-META_URL = "https://raw.githubusercontent.com/MultiMC/meta-multimc/master/net.minecraft/1.21.8.json"
-INDEX_URL = "https://raw.githubusercontent.com/MultiMC/meta-multimc/master/net.minecraft/index.json"
-ROOT_INDEX_URL = "https://raw.githubusercontent.com/MultiMC/meta-multimc/master/index.json"
+META_BASE = "https://raw.githubusercontent.com/MultiMC/meta-multimc/master"
 
 
 def sha1(path):
@@ -30,14 +32,37 @@ def sha1(path):
     return h.hexdigest()
 
 
+def path_for(artifact_meta, name):
+    """Ruta en data/libraries, aunque el meta no traiga el campo `path`.
+
+    El launcher resuelve las librerías por coordenada Maven, no por la URL de
+    descarga: para el client.jar de launcher.mojang.com la URL termina en
+    `v1/objects/<sha1>/client.jar`, pero el launcher espera
+    `com/mojang/minecraft/<version>/minecraft-<version>-client.jar`.
+    """
+    if artifact_meta.get("path"):
+        return artifact_meta["path"]
+    parts = name.split(":")
+    if len(parts) >= 3:
+        group, artifact, version = parts[:3]
+        classifier = parts[3] if len(parts) > 3 else None
+        suffix = "-" + classifier if classifier else ""
+        return "%s/%s/%s/%s-%s%s.jar" % (
+            group.replace(".", "/"), artifact, version, artifact, version, suffix)
+    url = artifact_meta.get("url")
+    if url:
+        return urlparse(url).path.lstrip("/")
+    return None
+
+
 def fetch(url, dest, expected_sha1=None, retries=3):
     if os.path.exists(dest) and (not expected_sha1 or sha1(dest) == expected_sha1):
         return "cached"
     os.makedirs(os.path.dirname(dest), exist_ok=True)
     last = None
     for attempt in range(retries):
+        tmp = dest + ".part"
         try:
-            tmp = dest + ".part"
             req = urllib.request.Request(url, headers={"User-Agent": "ultimmc-portable/1.0"})
             with urllib.request.urlopen(req, timeout=60) as response, open(tmp, "wb") as out:
                 while True:
@@ -51,56 +76,106 @@ def fetch(url, dest, expected_sha1=None, retries=3):
             return "downloaded"
         except Exception as exc:
             last = exc
+            if os.path.exists(tmp):
+                os.unlink(tmp)
             time.sleep(1 + attempt)
     raise RuntimeError("failed %s: %s" % (url, last))
 
 
-def ensure_meta():
-    for url, dest in ((ROOT_INDEX_URL, os.path.join(DATA, "meta", "index.json")),
-                      (INDEX_URL, os.path.join(META_DIR, "index.json")),
-                      (META_URL, META)):
+def ensure_meta(uid, version):
+    """Baja el meta de un componente desde GitHub y parchea URLs bloqueadas."""
+    folder = os.path.join(DATA, "meta", uid)
+    os.makedirs(folder, exist_ok=True)
+    files = [("index.json", META_BASE + "/" + uid + "/index.json"),
+             (version + ".json", META_BASE + "/" + uid + "/" + version + ".json")]
+    if uid == "net.minecraft":
+        files.append((os.path.join(DATA, "meta", "index.json"), META_BASE + "/index.json"))
+    for name, url in files:
+        dest = name if os.path.isabs(name) else os.path.join(folder, name)
         if not os.path.exists(dest):
-            print("meta:", os.path.relpath(dest, DATA), fetch(url, dest))
+            print("meta:", uid + "/" + name, fetch(url, dest))
 
-    with open(META, encoding="utf-8") as f:
+    path = os.path.join(folder, version + ".json")
+    with open(path, encoding="utf-8") as f:
         meta = json.load(f)
-    jar = meta["mainJar"]["downloads"]["artifact"]
-    if "piston-data.mojang.com" in jar["url"]:
-        jar["url"] = jar["url"].replace("https://piston-data.mojang.com/",
-                                        "https://launcher.mojang.com/")
-        with open(META, "w", encoding="utf-8") as f:
+    candidates = []
+    main = meta.get("mainJar", {}).get("downloads", {}).get("artifact")
+    if main:
+        candidates.append(main)
+    for library in meta.get("libraries", []):
+        downloads = library.get("downloads", {})
+        if downloads.get("artifact"):
+            candidates.append(downloads["artifact"])
+        candidates.extend(downloads.get("classifiers", {}).values())
+    changed = False
+    for artifact_meta in candidates:
+        url = artifact_meta.get("url", "")
+        if "piston-data.mojang.com" in url:
+            artifact_meta["url"] = url.replace("https://piston-data.mojang.com/",
+                                               "https://launcher.mojang.com/")
+            changed = True
+    if changed:
+        with open(path, "w", encoding="utf-8") as f:
             json.dump(meta, f, indent=4, ensure_ascii=False)
-        print("meta: mainJar URL parcheada a launcher.mojang.com")
+        print("meta: URLs parcheadas a launcher.mojang.com")
     return meta
 
 
+def collect_artifacts(meta):
+    """Devuelve {ruta: artifact_meta} de todas las librerías, con classifiers."""
+    artifacts = {}
+    for library in meta.get("libraries", []):
+        downloads = library.get("downloads", {})
+        candidates = [(library.get("name", ""), downloads.get("artifact"))]
+        for classifier, artifact_meta in downloads.get("classifiers", {}).items():
+            candidates.append((library.get("name", "") + ":" + classifier, artifact_meta))
+        for name, artifact_meta in candidates:
+            if artifact_meta:
+                path = path_for(artifact_meta, name)
+                if path:
+                    artifacts[path] = artifact_meta
+    return artifacts
+
+
 def main():
-    meta = ensure_meta()
+    version = sys.argv[1] if len(sys.argv) > 1 else "1.21.8"
+    meta = ensure_meta("net.minecraft", version)
+    print("== Minecraft", version)
 
     jar = meta["mainJar"]["downloads"]["artifact"]
-    group, artifact, version = meta["mainJar"]["name"].split(":")[:3]
-    jar_path = os.path.join(DATA, "libraries", group.replace(".", "/"), artifact,
-                            version, "%s-%s-client.jar" % (artifact, version))
-    results = [("client.jar", fetch(jar["url"], jar_path, jar["sha1"]))]
+    jar_path = path_for(jar, meta["mainJar"]["name"])
+    results = [("client.jar", fetch(jar["url"], os.path.join(DATA, "libraries", jar_path),
+                                    jar.get("sha1")))]
+
+    artifacts = collect_artifacts(meta)
+    queue = list(meta.get("requires", []))
+    seen = set()
+    while queue:
+        req = queue.pop(0)
+        uid = req.get("uid")
+        dep_version = req.get("equals") or req.get("suggests") or req.get("atLeast")
+        if not uid or not dep_version or (uid, dep_version) in seen:
+            continue
+        seen.add((uid, dep_version))
+        print("== componente", uid, dep_version)
+        sub = ensure_meta(uid, dep_version)
+        artifacts.update(collect_artifacts(sub))
+        queue.extend(sub.get("requires", []))
 
     ok = bad = 0
-    for library in meta["libraries"]:
-        artifact_meta = library.get("downloads", {}).get("artifact")
-        if not artifact_meta:
-            continue
+    for path, artifact_meta in artifacts.items():
         try:
-            fetch(artifact_meta["url"], os.path.join(DATA, "libraries", artifact_meta["path"]),
+            fetch(artifact_meta["url"], os.path.join(DATA, "libraries", path),
                   artifact_meta.get("sha1"))
             ok += 1
         except Exception as exc:
             bad += 1
-            print("ERROR library", library["name"], exc, file=sys.stderr)
-    results.append(("libraries: %d ok, %d failed" % (ok, bad), "done"))
+            print("ERROR library", path, exc, file=sys.stderr)
+    results.append(("librerías: %d ok, %d fallidas" % (ok, bad), "done"))
 
     idx = meta["assetIndex"]
     idx_path = os.path.join(DATA, "assets", "indexes", idx["id"] + ".json")
-    results.append(("asset index " + idx["id"],
-                    fetch(idx["url"], idx_path, idx["sha1"])))
+    results.append(("asset index " + idx["id"], fetch(idx["url"], idx_path, idx["sha1"])))
     for label, status in results:
         print("%-40s %s" % (label, status))
     return 1 if bad else 0

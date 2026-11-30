@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Instala UltimMC + Minecraft 1.21.8 en ~/minecraft sin sudo.
+# Instala UltimMC + Minecraft en ~/minecraft sin sudo (soporte multiversión).
 # Uso: bash install.sh
-# Variables opcionales: MC_HOME, JAVA_PATH, MC_ASSETS_REPO, SKIP_ASSETS=1, MC_LAUNCH=1
+# Variables opcionales: MC_HOME, JAVA_PATH, MC_ASSETS_REPO, SKIP_ASSETS=1, MC_LAUNCH=1,
+#                       MC_VERSIONS="1.20.1 26.3" (versiones extra)
 set -euo pipefail
 
 MC_HOME="${MC_HOME:-$HOME/minecraft}"
@@ -11,6 +12,7 @@ JAVA_PATH="${JAVA_PATH:-/usr/bin/java}"
 DETECTED_REPO="$(git -C "$SRC" remote get-url origin 2>/dev/null | sed -n 's|.*github\.com[:/]\([^/]*/[^/.]*\)\(\.git\)\?$|\1|p')"
 ASSETS_REPO="${MC_ASSETS_REPO:-${DETECTED_REPO:-rvf1-k/ultimmc-portable}}"
 MC_VERSION="1.21.8"
+MC_VERSIONS="${MC_VERSIONS:-}"
 
 say() { printf '\033[1;32m==>\033[0m %s\n' "$*"; }
 warn() { printf '\033[1;33mAVISO:\033[0m %s\n' "$*" >&2; }
@@ -47,11 +49,21 @@ exec "\$LOADER" --library-path "\$LD_LIBRARY_PATH" \\
     "\$LAUNCHER_DIR/bin/UltimMC" -d "\$MC_HOME/data" "\$@"
 EOF
 
+cat > "$MC_HOME/bin/jugar-instancia" <<EOF
+#!/bin/bash
+# Arranca cualquier instancia en modo offline (obligatorio en esta red).
+# Uso: jugar-instancia <id> [argumentos extra]
+set -e
+ID="\${1:?Uso: jugar-instancia <id> [args...]}"
+shift
+exec "$MC_HOME/bin/ultimmc" --launch "\$ID" --offline "\$@"
+EOF
+
 cat > "$MC_HOME/bin/jugar-minecraft" <<EOF
 #!/bin/bash
 # Arranca Minecraft $MC_VERSION directamente en modo offline.
 set -e
-exec "$MC_HOME/bin/ultimmc" --launch "Minecraft $MC_VERSION" --offline "\$@"
+exec "$MC_HOME/bin/jugar-instancia" "Minecraft $MC_VERSION" "\$@"
 EOF
 
 cat > "$MC_HOME/bin/ultimmc-debug" <<EOF
@@ -61,7 +73,12 @@ EOF
 
 install -m 0755 "$SRC/scripts/seed-game-files.py" "$MC_HOME/bin/seed-game-files.py"
 install -m 0755 "$SRC/scripts/seed-assets.py" "$MC_HOME/bin/seed-assets.py"
-chmod +x "$MC_HOME/bin/ultimmc" "$MC_HOME/bin/jugar-minecraft" "$MC_HOME/bin/ultimmc-debug"
+install -m 0755 "$SRC/scripts/add-instance.sh" "$MC_HOME/bin/add-instance.sh"
+install -m 0755 "$SRC/scripts/install-java.sh" "$MC_HOME/bin/install-java.sh"
+install -m 0755 "$SRC/scripts/limpiar-assets.py" "$MC_HOME/bin/limpiar-assets"
+install -m 0644 "$SRC/templates/icon.png" "$MC_HOME/icons/icon.png"
+chmod +x "$MC_HOME/bin/ultimmc" "$MC_HOME/bin/jugar-instancia" \
+         "$MC_HOME/bin/jugar-minecraft" "$MC_HOME/bin/ultimmc-debug"
 
 # ------------------------------------------------------------ configuración
 if [ ! -f "$MC_HOME/data/ultimmc.cfg" ]; then
@@ -119,16 +136,23 @@ PY
 fi
 
 # ----------------------------------------------- JAR, librerías, meta, index
-say "Descargando JAR, librerías, meta e index de assets"
-python3 "$MC_HOME/bin/seed-game-files.py"
+say "Descargando JAR, librerías, meta e index de assets de $MC_VERSION"
+python3 "$MC_HOME/bin/seed-game-files.py" "$MC_VERSION"
 
 # ------------------------------------------------------------------ assets
 if [ "${SKIP_ASSETS:-0}" = "1" ]; then
     warn "SKIP_ASSETS=1: los assets no se descargaron; el juego no arrancará sin ellos"
 else
-    say "Descargando y verificando assets"
-    MC_HOME="$MC_HOME" MC_ASSETS_REPO="$ASSETS_REPO" python3 "$MC_HOME/bin/seed-assets.py"
+    say "Descargando y verificando assets de $MC_VERSION"
+    MC_HOME="$MC_HOME" MC_ASSETS_REPO="$ASSETS_REPO" python3 "$MC_HOME/bin/seed-assets.py" "$MC_VERSION"
 fi
+
+# ---------------------------------------------------------- versiones extra
+for version in $MC_VERSIONS; do
+    say "Añadiendo versión extra: $version"
+    MC_HOME="$MC_HOME" MC_ASSETS_REPO="$ASSETS_REPO" \
+        bash "$MC_HOME/bin/add-instance.sh" "$version"
+done
 
 # ------------------------------------------------------------ accesos directos
 say "Instalando accesos directos"

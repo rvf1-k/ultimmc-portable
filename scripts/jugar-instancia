@@ -1,0 +1,8 @@
+#!/bin/bash
+# Lanza cualquier instancia en modo offline (obligatorio en esta red).
+# Uso: jugar-instancia <id> [argumentos extra para el launcher]
+set -e
+MC_HOME="${MC_HOME:-$HOME/minecraft}"
+ID="${1:?Uso: jugar-instancia <id> [args...]}"
+shift
+exec "$MC_HOME/bin/ultimmc" --launch "$ID" --offline "$@"
