@@ -8,7 +8,7 @@ on:
         required: true
         default: 'full'
       index_name:
-        description: 'ID del asset index (26 para 1.21.8)'
+        description: 'ID del asset index: 26=1.21.8, 5=1.20.1, 34=26.3'
         required: true
         default: '26'
       index_sha1:

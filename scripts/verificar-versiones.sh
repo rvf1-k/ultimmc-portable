@@ -43,11 +43,23 @@ PY
     fi
     echo "Versión: $VERSION"
 
-    python3 "$BIN/seed-game-files.py" "$VERSION" | tail -3
-    python3 "$BIN/seed-assets.py" "$VERSION" | tail -1
+    # pipefail está activo: un fallo del seeder se propaga aunque se use `tail`.
+    if ! python3 "$BIN/seed-game-files.py" "$VERSION" | tail -3; then
+        echo "FALLO: seed-game-files.py no pudo sembrar $VERSION"
+        fail=$((fail + 1))
+    fi
+    if ! python3 "$BIN/seed-assets.py" "$VERSION" | tail -1; then
+        echo "FALLO: seed-assets.py no pudo sembrar los assets de $VERSION"
+        fail=$((fail + 1))
+    fi
 
-    if [ "$CHECK_ONLY" = "1" ] || [ -z "${DISPLAY:-}" ]; then
-        echo "Arranque omitido (--check-only o sin DISPLAY)"
+    if [ "$CHECK_ONLY" = "1" ]; then
+        echo "Arranque omitido (--check-only)"
+        continue
+    fi
+    if [ -z "${DISPLAY:-}" ]; then
+        echo "FALLO: sin DISPLAY, no se puede verificar el arranque de $ID"
+        fail=$((fail + 1))
         continue
     fi
 
