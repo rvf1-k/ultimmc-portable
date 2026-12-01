@@ -132,7 +132,7 @@ Sustituye `<id>` por cualquiera de las instancias de la tabla:
 
 ## Repositorio de instalación
 
-Todo se instaló desde `https://github.com/rvf1-k/ultimmc-portable`. El repo incluye `install.sh`, el launcher, el glibc portable, los scripts de versión/mod loaders y el workflow `fetch-assets.yml`. Código y documentación están publicados en `main` (commits `764f500`, `90d9f1b` y el commit final de documentación y del verificador). Para reinstalar en otro ordenador:
+Todo se instaló desde `https://github.com/rvf1-k/ultimmc-portable`. El repo incluye `install.sh`, el launcher, el glibc portable, los scripts de versión/mod loaders y el workflow `fetch-assets.yml`. Código y documentación están publicados en `main` (commits `764f500`, `90d9f1b` y el commit final de documentación y del verificador). Para mantener el repo, `AGENTS.md` define las reglas y la skill del proyecto está en `.opencode/skills/ultimmc-portable/` (ID `ultimmc-portable`): es específica del repo y no se instala globalmente. Para reinstalar en otro ordenador:
 
 ```bash
 git clone https://github.com/rvf1-k/ultimmc-portable.git
